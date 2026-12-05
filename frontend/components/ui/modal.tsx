@@ -38,7 +38,7 @@ export function Modal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-neutral-900/50 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose();
       }}
@@ -47,7 +47,7 @@ export function Modal({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className={cn("max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-card bg-background p-6 shadow-card", className)}
+        className={cn("max-h-[90vh] w-full max-w-[480px] overflow-y-auto rounded-lg border-2 border-ink bg-canvas p-6 shadow-hard-lg", className)}
       >
         <div className="mb-4 flex items-start justify-between gap-4">
           <h2 id={titleId} className="text-xl font-bold text-text">

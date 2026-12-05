@@ -1,0 +1,2608 @@
+openapi: 3.1.0
+info:
+  title: SisaHub API
+  version: 1.0.0
+  summary: Kontrak API SisaHub v1 (Waste to Worth)
+  description: |
+    Kontrak API untuk platform SisaHub, disusun dari (1) PDF "Rincian Tugas Anggota 2" (spesifikasi database, RLS,
+    RPC, dan layanan AI) dan (2) frontend Next.js di `SisaHub2/frontend` (tipe data, form, dan halaman).
+    Tugas terkait: **A2-02**. Perubahan nama field, status, atau format response harus lewat PR dan diberi tahu ke
+    pihak lain sebelum merge.
+
+    ## Arsitektur
+    - **API utama** (`/api/v1`): Next.js route handlers / Supabase (Auth, PostgreSQL, Storage, RLS). Aturan bisnis
+      yang sensitif (stok, status, kepemilikan) berada di fungsi database (RPC); kolom `x-rpc` menunjukkan RPC yang dipakai.
+    - **Layanan AI** (FastAPI): hanya `POST /classify` dan `GET /health`, server terpisah.
+
+    ## Konvensi
+    - Format tanggal: ISO 8601 UTC (`2026-12-05T08:30:00Z`). ID: UUID.
+    - Nilai enum mengikuti bagian 3.2 PDF (lihat `docs/api-rekonsiliasi.md` untuk pemetaan dari nilai di frontend).
+    - **Envelope sukses**: `{ "success": true, "data": ..., "meta": {...} }` (`meta` hanya untuk daftar berpaginasi).
+    - **Envelope error**: `{ "success": false, "error": { "code": "...", "message": "...", "details": {...} } }`.
+    - Pagination: `page` (mulai 1) dan `per_page` (default 12, maks 50).
+    - Autentikasi: header `Authorization: Bearer <access_token Supabase>`. Endpoint publik ditandai `security: []`.
+    - Kolom `role` tidak pernah bisa diubah lewat API pengguna. Tidak ada hard delete material.
+    - Rate limiting: 429 `RATE_LIMITED` dengan header `Retry-After`.
+
+    ## Aturan status permintaan (wajib, berlaku di RPC)
+    | Dari | Ke | Oleh |
+    |---|---|---|
+    | pending | accepted | pemilik material |
+    | pending | rejected | pemilik material |
+    | pending | cancelled | pencari |
+    | accepted | cancelled | pemilik atau pencari (stok dikembalikan) |
+    | accepted | completed | pencari (`confirm`) |
+
+    Transisi lain dikembalikan sebagai **409 `INVALID_STATUS_TRANSITION`**. Setiap perubahan dicatat di `request_status_logs`.
+  license:
+    name: MIT
+servers:
+  - url: http://localhost:3000/api/v1
+    description: Lokal
+  - url: https://staging.sisahub.example/api/v1
+    description: Staging
+  - url: https://sisahub.example/api/v1
+    description: Produksi
+tags:
+  - name: Auth
+    description: Registrasi, login, dan pemulihan kata sandi (Supabase Auth).
+  - name: Profil
+    description: Profil pengguna dan profil publik.
+  - name: Kategori
+    description: Kategori material.
+  - name: Material
+    description: Listing material, foto, favorit, dan laporan.
+  - name: Permintaan
+    description: Alur permintaan material (pending sampai completed).
+  - name: Ulasan
+    description: Ulasan dan reputasi (prioritas Could).
+  - name: Notifikasi
+    description: Notifikasi pengguna (prioritas Should).
+  - name: Dashboard
+    description: Ringkasan pengguna.
+  - name: Smart Matching
+    description: Rekomendasi dan calon pencari (prioritas Should).
+  - name: Dampak
+    description: Impact summary dari transaksi terkonfirmasi.
+  - name: Dicari
+    description: Papan kebutuhan material (prioritas Could).
+  - name: Admin
+    description: Hanya role admin.
+  - name: AI
+    description: Layanan klasifikasi gambar (server terpisah).
+security:
+  - bearerAuth: []
+paths:
+  # ───────────────────────────── AUTH ─────────────────────────────
+  /auth/register:
+    post:
+      tags: [Auth]
+      operationId: register
+      summary: Registrasi akun baru
+      description: |
+        Membuat akun Supabase Auth; trigger membuat baris `profiles` dengan `role = user`. Role tidak bisa dipilih klien.
+        Pilihan "Membagikan / Mencari material" di form daftar hanya UI: satu akun bisa menjadi pemilik sekaligus pencari.
+      x-task: A2-10
+      x-priority: M
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+      responses:
+        '201':
+          description: Akun dibuat. `session` null bila Supabase mensyaratkan verifikasi email.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthResponse' }
+        '409':
+          description: Email sudah terdaftar (`EMAIL_ALREADY_REGISTERED`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /auth/login:
+    post:
+      tags: [Auth]
+      operationId: login
+      summary: Masuk dengan email dan kata sandi
+      x-task: A2-04
+      x-priority: M
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200':
+          description: Berhasil masuk.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthResponse' }
+        '401':
+          description: Email atau kata sandi salah (`INVALID_CREDENTIALS`), atau akun ditangguhkan (`ACCOUNT_SUSPENDED`, 403).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /auth/logout:
+    post:
+      tags: [Auth]
+      operationId: logout
+      summary: Keluar (akhiri sesi saat ini)
+      x-priority: M
+      responses:
+        '204': { description: Sesi diakhiri. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /auth/forgot-password:
+    post:
+      tags: [Auth]
+      operationId: forgotPassword
+      summary: Kirim email reset kata sandi
+      description: Selalu 202 agar keberadaan email tidak bocor. Tautan email diarahkan ke `/reset-password`.
+      x-priority: M
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email }
+      responses:
+        '202': { description: Permintaan diterima. }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /auth/reset-password:
+    post:
+      tags: [Auth]
+      operationId: resetPassword
+      summary: Setel kata sandi baru dari tautan email
+      description: Bearer token adalah sesi pemulihan dari tautan email.
+      x-priority: M
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [new_password]
+              properties:
+                new_password: { type: string, minLength: 8 }
+      responses:
+        '204': { description: Kata sandi diubah. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /auth/change-password:
+    post:
+      tags: [Auth]
+      operationId: changePassword
+      summary: Ubah kata sandi (halaman Pengaturan, tab Keamanan)
+      x-priority: S
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [current_password, new_password]
+              properties:
+                current_password: { type: string }
+                new_password: { type: string, minLength: 8 }
+      responses:
+        '204': { description: Kata sandi diubah. }
+        '401':
+          description: Belum login atau kata sandi saat ini salah (`INVALID_CREDENTIALS`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  # ───────────────────────────── PROFIL ─────────────────────────────
+  /me:
+    get:
+      tags: [Profil]
+      operationId: getMe
+      summary: Profil lengkap pengguna yang login
+      x-task: A2-10
+      x-priority: M
+      responses:
+        '200':
+          description: Profil sendiri (semua kolom, termasuk email dan telepon).
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Profile' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    patch:
+      tags: [Profil]
+      operationId: updateMe
+      summary: Ubah profil sendiri
+      description: '`role`, `is_verified`, dan `is_active` tidak dapat diubah di sini (diabaikan dengan error 422 bila dikirim).'
+      x-task: A2-10
+      x-priority: M
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProfileUpdate' }
+      responses:
+        '200':
+          description: Profil terbarui.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Profile' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /me/avatar:
+    post:
+      tags: [Profil]
+      operationId: uploadAvatar
+      summary: Unggah foto profil
+      description: JPG/PNG/WebP, maks 5 MB; tipe dan ukuran diverifikasi di server (bukan hanya ekstensi). Disimpan di bucket `avatars`.
+      x-task: A2-10
+      x-priority: M
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+      responses:
+        '200':
+          description: URL avatar baru.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          avatar_url: { type: string, format: uri }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '413': { $ref: '#/components/responses/FileTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedFile' }
+  /profiles/{id}:
+    get:
+      tags: [Profil]
+      operationId: getPublicProfile
+      summary: Profil publik (halaman /profil/{id})
+      description: Hanya kolom aman (view `public_profiles`); tanpa email dan telepon. Statistik dihitung dari data terkonfirmasi.
+      x-priority: M
+      security: []
+      parameters:
+        - { $ref: '#/components/parameters/IdPath' }
+      responses:
+        '200':
+          description: Profil publik.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/PublicProfile' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ───────────────────────────── KATEGORI ─────────────────────────────
+  /categories:
+    get:
+      tags: [Kategori]
+      operationId: listCategories
+      summary: Daftar kategori
+      description: Publik. Hanya kategori aktif; admin dapat memakai `include_inactive=true`.
+      x-task: A2-11
+      x-priority: M
+      security: [{}, { bearerAuth: [] }]
+      parameters:
+        - name: include_inactive
+          in: query
+          schema: { type: boolean, default: false }
+      responses:
+        '200':
+          description: Daftar kategori.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/Category' }
+    post:
+      tags: [Kategori, Admin]
+      operationId: createCategory
+      summary: Tambah kategori (admin)
+      x-task: A2-11
+      x-priority: M
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CategoryInput' }
+      responses:
+        '201':
+          description: Kategori dibuat.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Category' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: Nama atau slug sudah dipakai (`CATEGORY_NAME_TAKEN`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /categories/{id}:
+    parameters:
+      - { $ref: '#/components/parameters/IdPath' }
+    patch:
+      tags: [Kategori, Admin]
+      operationId: updateCategory
+      summary: Ubah atau aktif/nonaktifkan kategori (admin)
+      x-task: A2-11
+      x-priority: M
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CategoryUpdate' }
+      responses:
+        '200':
+          description: Kategori terbarui.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Category' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+    delete:
+      tags: [Kategori, Admin]
+      operationId: deleteCategory
+      summary: Hapus kategori (admin)
+      description: Hanya jika tidak dipakai material atau kebutuhan mana pun; jika dipakai gunakan PATCH `is_active=false`.
+      x-task: A2-11
+      x-priority: M
+      responses:
+        '204': { description: Dihapus. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Kategori masih dipakai (`CATEGORY_IN_USE`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  # ───────────────────────────── MATERIAL ─────────────────────────────
+  /materials:
+    get:
+      tags: [Material]
+      operationId: listMaterials
+      summary: Katalog material (filter, pencarian, sortir, pagination)
+      description: |
+        Publik. Hanya material berstatus bukan `inactive` yang tampil; default hanya `available`.
+        `q` memakai kolom `search_vector` (judul, deskripsi, tag, nama kota).
+        `sort=nearest` wajib disertai `lat` dan `lng` (jika tidak, 422). `distance_km` hanya terisi bila `lat`/`lng` dikirim.
+        Koordinat pada response publik dikaburkan (dibulatkan, `is_approximate: true`).
+        Bila bearer token dikirim, `is_favorite` terisi.
+      x-task: A2-12
+      x-priority: M
+      security: [{}, { bearerAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/PerPage' }
+        - name: q
+          in: query
+          description: Kata kunci.
+          schema: { type: string, maxLength: 100 }
+        - name: category
+          in: query
+          description: Slug kategori.
+          schema: { $ref: '#/components/schemas/CategorySlug' }
+        - name: condition
+          in: query
+          schema: { $ref: '#/components/schemas/MaterialCondition' }
+        - name: price_type
+          in: query
+          schema: { $ref: '#/components/schemas/PriceType' }
+        - name: city
+          in: query
+          schema: { type: string }
+        - name: province
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          description: '`available` (default), `reserved`, atau `completed`. Selain pemilik/admin tidak bisa meminta `inactive`.'
+          schema:
+            type: string
+            enum: [available, reserved, completed]
+            default: available
+        - name: owner_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [newest, nearest, cheapest, popular]
+            default: newest
+        - name: lat
+          in: query
+          schema: { type: number, minimum: -90, maximum: 90 }
+        - name: lng
+          in: query
+          schema: { type: number, minimum: -180, maximum: 180 }
+      responses:
+        '200':
+          description: Daftar material.
+          headers:
+            Cache-Control:
+              description: Mis. `public, max-age=30` untuk permintaan tanpa token (A2-33).
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MaterialListResponse' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+    post:
+      tags: [Material]
+      operationId: createMaterial
+      summary: Buat listing material
+      description: |
+        `owner_id` diisi dari token. `quantity_available` awal = `quantity_total`. `price` wajib bila `price_type=berbayar`,
+        dan harus kosong bila `gratis`. Foto diunggah terpisah lewat `POST /materials/{id}/images`.
+        Jika kategori dipilih dari hasil AI Scanner, kirim `ai_classification_id` supaya
+        `ai_suggested_category_id`, `ai_confidence`, dan koreksi (`is_corrected`) tercatat.
+      x-task: A2-12
+      x-priority: M
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MaterialCreate' }
+      responses:
+        '201':
+          description: Listing dibuat dengan status `available`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MaterialDetailResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+  /materials/{id}:
+    parameters:
+      - { $ref: '#/components/parameters/IdPath' }
+    get:
+      tags: [Material]
+      operationId: getMaterial
+      summary: Detail material
+      description: Pemilik dan admin dapat melihat material `inactive`; pengguna lain mendapat 404.
+      x-task: A2-12
+      x-priority: M
+      security: [{}, { bearerAuth: [] }]
+      responses:
+        '200':
+          description: Detail material.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MaterialDetailResponse' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Material]
+      operationId: updateMaterial
+      summary: Ubah listing (pemilik atau admin)
+      description: |
+        `quantity_total` tidak boleh lebih kecil dari jumlah yang sedang dipesan/diserahkan
+        (`quantity_total - quantity_available`), jika tidak 422 `QUANTITY_BELOW_COMMITTED`.
+        Perubahan `quantity_total` menyesuaikan `quantity_available` dengan selisih yang sama.
+        Status tidak diubah di sini (gunakan `deactivate`/`reactivate`).
+      x-task: A2-12
+      x-priority: M
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MaterialUpdate' }
+      responses:
+        '200':
+          description: Listing terbarui.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MaterialDetailResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /materials/{id}/deactivate:
+    post:
+      tags: [Material]
+      operationId: deactivateMaterial
+      summary: Nonaktifkan listing (pengganti hapus)
+      description: Tidak ada hard delete. Ditolak 409 `HAS_ACTIVE_REQUESTS` bila masih ada permintaan `pending`/`accepted`.
+      x-task: A2-12
+      x-priority: M
+      parameters:
+        - { $ref: '#/components/parameters/IdPath' }
+      responses:
+        '200':
+          description: Listing kini `inactive`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MaterialDetailResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Masih ada permintaan aktif (`HAS_ACTIVE_REQUESTS`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /materials/{id}/reactivate:
+    post:
+      tags: [Material]
+      operationId: reactivateMaterial
+      summary: Aktifkan kembali listing
+      description: Status menjadi `available` jika `quantity_available > 0`, selain itu `reserved`/`completed` sesuai aturan stok. Listing yang dinonaktifkan admin tidak dapat diaktifkan pemilik (403 `MODERATED_BY_ADMIN`).
+      x-priority: M
+      parameters:
+        - { $ref: '#/components/parameters/IdPath' }
+      responses:
+        '200':
+          description: Listing aktif kembali.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MaterialDetailResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Listing tidak berstatus `inactive` (`INVALID_STATUS_TRANSITION`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+  /materials/{id}/images:
+    post:
+      tags: [Material]
+      operationId: uploadMaterialImage
+      summary: Unggah foto material
+      description: |
+        Maks 5 foto per material (trigger database juga menegakkan batas ini), JPG/PNG/WebP, maks 5 MB per file.
+        Foto pertama (terlama) menjadi sampul. Disimpan di bucket `material-images`.
+      x-task: A2-13
+      x-priority: M
+      parameters:
+        - { $ref: '#/components/parameters/IdPath' }
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file: { type: string, format: binary }
+      responses:
+        '201':
+          description: Foto tersimpan.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/MaterialImage' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Sudah 5 foto (`IMAGE_LIMIT_EXCEEDED`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '413': { $ref: '#/components/responses/FileTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedFile' }
+  /materials/{id}/images/{image_id}:
+    delete:
+      tags: [Material]
+      operationId: deleteMaterialImage
+      summary: Hapus foto material
+      x-task: A2-13
+      x-priority: M
+      parameters:
+        - { $ref: '#/components/parameters/IdPath' }
+        - name: image_id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204': { description: Foto dihapus (juga dari storage). }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /materials/{id}/favorite:
+    parameters:
+      - { $ref: '#/components/parameters/IdPath' }
+    put:
+      tags: [Material]
+      operationId: addFavorite
+      summary: Simpan ke favorit (idempoten)
+      x-task: A2-18
+      x-priority: M
+      responses:
+        '204': { description: Tersimpan (atau sudah ada). }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    delete:
+      tags: [Material]
+      operationId: removeFavorite
+      summary: Hapus dari favorit (idempoten)
+      x-task: A2-18
+      x-priority: M
+      responses:
+        '204': { description: Dihapus (atau memang tidak ada). }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /materials/{id}/reports:
+    post:
+      tags: [Material]
+      operationId: reportMaterial
+      summary: Laporkan listing
+      description: Satu pengguna hanya dapat melaporkan satu listing satu kali selagi laporan sebelumnya masih `open` (409 `ALREADY_REPORTED`).
+      x-task: A2-18
+      x-priority: M
+      parameters:
+        - { $ref: '#/components/parameters/IdPath' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReportCreate' }
+      responses:
+        '201':
+          description: Laporan diterima.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          id: { type: string, format: uuid }
+                          status: { $ref: '#/components/schemas/ReportStatus' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Sudah dilaporkan (`ALREADY_REPORTED`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /me/materials:
+    get:
+      tags: [Material, Dashboard]
+      operationId: listMyMaterials
+      summary: Material milik saya (semua status)
+      description: Untuk tabel "Material saya" di dashboard. Termasuk `inactive`.
+      x-task: A2-12
+      x-priority: M
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/PerPage' }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/MaterialStatus' }
+      responses:
+        '200':
+          description: Daftar material milik sendiri.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MaterialListResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /me/favorites:
+    get:
+      tags: [Material]
+      operationId: listMyFavorites
+      summary: Daftar favorit saya
+      x-task: A2-18
+      x-priority: M
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/PerPage' }
+      responses:
+        '200':
+          description: Material favorit (terbaru disimpan lebih dulu). `saved_at` ada di tiap item.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/PagedEnvelope' }
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          type: object
+                          required: [saved_at, material]
+                          properties:
+                            saved_at: { type: string, format: date-time }
+                            material: { $ref: '#/components/schemas/MaterialSummary' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  # ───────────────────────────── PERMINTAAN ─────────────────────────────
+  /requests:
+    post:
+      tags: [Permintaan]
+      operationId: createRequest
+      summary: Ajukan permintaan material
+      description: |
+        Insert langsung ke tabel `requests` ditutup oleh RLS; hanya lewat RPC. Aturan:
+        pemanggil = pemilik → 403 `SELF_REQUEST`; listing bukan `available` → 409 `MATERIAL_NOT_AVAILABLE`;
+        `requested_quantity` > `quantity_available` → 409 `STOCK_EXCEEDED`; `requested_quantity` ≤ 0 → 422 `VALIDATION_ERROR`. Status awal `pending`.
+        Stok belum berkurang sampai pemilik menerima.
+      x-rpc: create_request(material_id, qty, message)
+      x-task: A2-14
+      x-priority: M
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RequestCreate' }
+            example:
+              material_id: 0b5f3d9c-7a41-4c8e-9f0a-3f1c2e8b6a11
+              requested_quantity: 10
+              message: Untuk pelatihan kerajinan 15 peserta. Bisa ambil Sabtu pagi.
+      responses:
+        '201':
+          description: Permintaan tercatat `pending`; pemilik mendapat notifikasi.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RequestDetailResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '403':
+          description: Meminta material milik sendiri (`SELF_REQUEST`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+              example:
+                success: false
+                error: { code: SELF_REQUEST, message: Anda tidak dapat meminta material milik sendiri. }
+        '409':
+          description: |
+            `MATERIAL_NOT_AVAILABLE` (listing bukan `available`), `STOCK_EXCEEDED` (jumlah melebihi `quantity_available`),
+            atau `DUPLICATE_REQUEST` (sudah ada permintaan `pending` yang sama).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+              example:
+                success: false
+                error: { code: STOCK_EXCEEDED, message: Jumlah melebihi stok tersedia., details: { quantity_available: 5 } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+    get:
+      tags: [Permintaan]
+      operationId: listRequests
+      summary: Daftar permintaan (masuk/keluar)
+      description: |
+        `direction=incoming` = permintaan atas material milik saya; `outgoing` = permintaan yang saya ajukan.
+        Tanpa `direction`, keduanya (tiap item memuat `direction`). Admin tidak memakai endpoint ini (lihat `/admin`).
+      x-task: A2-17
+      x-priority: M
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/PerPage' }
+        - name: direction
+          in: query
+          schema:
+            type: string
+            enum: [incoming, outgoing]
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/RequestStatus' }
+      responses:
+        '200':
+          description: Daftar permintaan, terbaru lebih dulu. `meta.pending_incoming` = jumlah masuk berstatus `pending` (untuk lencana).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RequestListResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /requests/{id}:
+    get:
+      tags: [Permintaan]
+      operationId: getRequest
+      summary: Detail permintaan
+      description: |
+        Hanya pencari, pemilik material, dan admin. **Kontak dan lokasi presisi hanya muncul setelah `accepted`**
+        (dan tetap pada `completed`); sebelum itu `contact` dan `pickup_location` bernilai `null` (A2-17).
+      x-task: A2-17
+      x-priority: M
+      parameters:
+        - { $ref: '#/components/parameters/IdPath' }
+      responses:
+        '200':
+          description: Detail permintaan.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RequestDetailResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /requests/{id}/respond:
+    post:
+      tags: [Permintaan]
+      operationId: respondRequest
+      summary: Terima atau tolak permintaan (pemilik)
+      description: |
+        Hanya pemilik dan hanya dari `pending`. **Accept**: dalam satu transaksi baris material dikunci (`FOR UPDATE`),
+        stok dicek ulang (409 `STOCK_EXCEEDED` jika sudah tidak cukup), `quantity_available` dikurangi,
+        listing menjadi `reserved` bila stok 0, kontak dibuka, notifikasi dikirim. **Reject**: stok tidak berubah.
+        Dua accept bersamaan atas stok terbatas tidak boleh menghasilkan stok negatif.
+      x-rpc: respond_request(id, accept|reject)
+      x-task: A2-15
+      x-priority: M
+      parameters:
+        - { $ref: '#/components/parameters/IdPath' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [accept, reject]
+                note:
+                  type: string
+                  maxLength: 500
+                  description: Alasan/catatan untuk pencari (opsional, terutama saat reject).
+      responses:
+        '200':
+          description: Status terbarui.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RequestDetailResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/InvalidTransition' }
+  /requests/{id}/cancel:
+    post:
+      tags: [Permintaan]
+      operationId: cancelRequest
+      summary: Batalkan permintaan
+      description: |
+        Pencari saat `pending`; pemilik atau pencari saat `accepted`. Dari `accepted`, stok dikembalikan
+        dan listing kembali `available` bila stok > 0.
+      x-rpc: cancel_request(id)
+      x-task: A2-16
+      x-priority: M
+      parameters:
+        - { $ref: '#/components/parameters/IdPath' }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note: { type: string, maxLength: 500 }
+      responses:
+        '200':
+          description: Permintaan `cancelled`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RequestDetailResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/InvalidTransition' }
+  /requests/{id}/confirm:
+    post:
+      tags: [Permintaan]
+      operationId: confirmRequest
+      summary: Konfirmasi serah-terima selesai (pencari)
+      description: |
+        Hanya pencari saat `accepted`. `confirmed_quantity` tidak boleh melebihi jumlah yang disetujui
+        (422 `QUANTITY_EXCEEDS_APPROVED`). Membuat `reuse_records` (satu per permintaan), selisih dikembalikan ke stok,
+        listing `completed` bila stok 0 dan tidak ada permintaan aktif lain. Berat estimasi dihitung server dari tabel asumsi.
+      x-rpc: confirm_request(id, qty, note)
+      x-task: A2-16
+      x-priority: M
+      parameters:
+        - { $ref: '#/components/parameters/IdPath' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirmed_quantity]
+              properties:
+                confirmed_quantity: { type: number, exclusiveMinimum: 0 }
+                confirmation_note: { type: string, maxLength: 500 }
+      responses:
+        '200':
+          description: Permintaan `completed` dengan `reuse_record`.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RequestDetailResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/InvalidTransition' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /requests/{id}/reviews:
+    post:
+      tags: [Ulasan]
+      operationId: createReview
+      summary: Beri ulasan atas permintaan selesai
+      description: Hanya pencari atau pemilik pada permintaan `completed`; satu ulasan per pihak per permintaan. Penerima ulasan = pihak lain.
+      x-task: A2-30
+      x-priority: C
+      parameters:
+        - { $ref: '#/components/parameters/IdPath' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [rating]
+              properties:
+                rating: { type: integer, minimum: 1, maximum: 5 }
+                comment: { type: string, maxLength: 1000 }
+      responses:
+        '201':
+          description: Ulasan tersimpan.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Review' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: Permintaan belum `completed` (`INVALID_STATUS_TRANSITION`) atau sudah diulas (`ALREADY_REVIEWED`).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  # ───────────────────────────── ULASAN ─────────────────────────────
+  /profiles/{id}/reviews:
+    get:
+      tags: [Ulasan]
+      operationId: listProfileReviews
+      summary: Ulasan untuk seorang pengguna + ringkasan rating
+      x-task: A2-30
+      x-priority: C
+      security: []
+      parameters:
+        - { $ref: '#/components/parameters/IdPath' }
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/PerPage' }
+      responses:
+        '200':
+          description: Ulasan dan ringkasan.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReviewListResponse' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /materials/{id}/reviews:
+    get:
+      tags: [Ulasan]
+      operationId: listMaterialReviews
+      summary: Ulasan atas transaksi material ini
+      x-task: A2-30
+      x-priority: C
+      security: []
+      parameters:
+        - { $ref: '#/components/parameters/IdPath' }
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/PerPage' }
+      responses:
+        '200':
+          description: Ulasan dan ringkasan.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ReviewListResponse' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ───────────────────────────── NOTIFIKASI ─────────────────────────────
+  /notifications:
+    get:
+      tags: [Notifikasi]
+      operationId: listNotifications
+      summary: Daftar notifikasi saya
+      description: Dibuat oleh trigger saat status permintaan berubah, ulasan masuk, atau Smart Match.
+      x-task: A2-20
+      x-priority: S
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/PerPage' }
+        - name: unread_only
+          in: query
+          schema: { type: boolean, default: false }
+        - name: type
+          in: query
+          schema: { $ref: '#/components/schemas/NotificationType' }
+      responses:
+        '200':
+          description: Notifikasi, terbaru lebih dulu. `meta.unread_count` selalu terisi.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/NotificationListResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /notifications/{id}/read:
+    post:
+      tags: [Notifikasi]
+      operationId: markNotificationRead
+      summary: Tandai satu notifikasi dibaca
+      x-task: A2-20
+      x-priority: S
+      parameters:
+        - { $ref: '#/components/parameters/IdPath' }
+      responses:
+        '204': { description: Ditandai dibaca. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+  /notifications/read-all:
+    post:
+      tags: [Notifikasi]
+      operationId: markAllNotificationsRead
+      summary: Tandai semua notifikasi dibaca
+      x-task: A2-20
+      x-priority: S
+      responses:
+        '204': { description: Semua ditandai dibaca. }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  # ───────────────────────────── DASHBOARD ─────────────────────────────
+  /me/dashboard:
+    get:
+      tags: [Dashboard]
+      operationId: getMyDashboard
+      summary: Ringkasan dashboard pengguna
+      description: Angka harus cocok dengan data (A2-19). Berat hanya dari `reuse_records` terkonfirmasi.
+      x-task: A2-19
+      x-priority: M
+      responses:
+        '200':
+          description: Ringkasan.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/DashboardSummary' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /me/impact:
+    get:
+      tags: [Dashboard, Dampak]
+      operationId: getMyImpact
+      summary: Dampak pribadi (kartu "Dampak Anda")
+      description: Agregat `reuse_records` di mana saya pemilik atau pencari. Bentuk sama dengan `ImpactSummary` tanpa `active_users` dan `active_cities`.
+      x-task: A2-29
+      x-priority: S
+      responses:
+        '200':
+          description: Dampak pribadi.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/ImpactSummary' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+
+  # ───────────────────────────── SMART MATCHING ─────────────────────────────
+  /recommendations:
+    get:
+      tags: [Smart Matching]
+      operationId: getRecommendations
+      summary: Rekomendasi material untuk saya
+      description: |
+        Skor 0–100 dapat dijelaskan: kategori 40, jarak 25, jumlah 20, kata kunci 10, kondisi & kebaruan 5. Sumber preferensi:
+        kebutuhan (`material_needs`), favorit, dan permintaan sebelumnya. Hanya material `available` milik orang lain.
+        Jarak memakai haversine; bila profil tanpa koordinat, komponen jarak = 0 dan dijelaskan di `reason`.
+      x-rpc: get_recommendations(user_id)
+      x-task: A2-28
+      x-priority: S
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 20, default: 6 }
+        - name: min_score
+          in: query
+          schema: { type: integer, minimum: 0, maximum: 100, default: 0 }
+      responses:
+        '200':
+          description: Rekomendasi, skor tertinggi lebih dulu.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/Recommendation' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /materials/{id}/potential-seekers:
+    get:
+      tags: [Smart Matching]
+      operationId: getPotentialSeekers
+      summary: Calon pencari untuk listing saya
+      description: Hanya pemilik material. Memakai skor yang sama dengan `/recommendations` (dari sisi pencari), termasuk kebutuhan di papan Dicari bila ada.
+      x-task: A2-28
+      x-priority: S
+      parameters:
+        - { $ref: '#/components/parameters/IdPath' }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 20, default: 5 }
+      responses:
+        '200':
+          description: Calon pencari. Tanpa email/telepon.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/PotentialSeeker' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ───────────────────────────── DAMPAK ─────────────────────────────
+  /impact/summary:
+    get:
+      tags: [Dampak]
+      operationId: getImpactSummary
+      summary: Impact summary publik
+      description: Hanya dari `reuse_records` terkonfirmasi (view agregat; publik tanpa data pribadi). Cache disarankan (`max-age=300`).
+      x-rpc: impact_summary()
+      x-task: A2-29
+      x-priority: S
+      security: []
+      parameters:
+        - name: months
+          in: query
+          description: Jumlah bulan terakhir untuk deret `monthly`.
+          schema: { type: integer, minimum: 1, maximum: 24, default: 6 }
+      responses:
+        '200':
+          description: Ringkasan dampak.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/ImpactSummary' }
+  /impact/assumptions:
+    get:
+      tags: [Dampak]
+      operationId: getImpactAssumptions
+      summary: Asumsi perhitungan dampak (halaman /dampak/metodologi)
+      x-task: A2-29
+      x-priority: S
+      security: []
+      responses:
+        '200':
+          description: Tabel asumsi berat per kategori/satuan dan faktor emisi.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/ImpactAssumptions' }
+
+  # ───────────────────────────── DICARI ─────────────────────────────
+  /needs:
+    get:
+      tags: [Dicari]
+      operationId: listNeeds
+      summary: Papan Dicari
+      x-task: A2-31
+      x-priority: C
+      security: [{}, { bearerAuth: [] }]
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/PerPage' }
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 100 }
+        - name: category
+          in: query
+          schema: { $ref: '#/components/schemas/CategorySlug' }
+        - name: urgency
+          in: query
+          schema: { $ref: '#/components/schemas/NeedUrgency' }
+        - name: city
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema:
+            allOf:
+              - { $ref: '#/components/schemas/NeedStatus' }
+            default: open
+        - name: mine
+          in: query
+          description: true = hanya milik saya (wajib login).
+          schema: { type: boolean, default: false }
+      responses:
+        '200':
+          description: Daftar kebutuhan.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/PagedEnvelope' }
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/Need' }
+    post:
+      tags: [Dicari]
+      operationId: createNeed
+      summary: Buat kebutuhan material
+      x-task: A2-31
+      x-priority: C
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NeedInput' }
+      responses:
+        '201':
+          description: Kebutuhan dibuat (`open`).
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Need' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /needs/{id}:
+    parameters:
+      - { $ref: '#/components/parameters/IdPath' }
+    get:
+      tags: [Dicari]
+      operationId: getNeed
+      summary: Detail kebutuhan
+      x-task: A2-31
+      x-priority: C
+      security: []
+      responses:
+        '200':
+          description: Detail.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Need' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    patch:
+      tags: [Dicari]
+      operationId: updateNeed
+      summary: Ubah kebutuhan (pemilik)
+      x-task: A2-31
+      x-priority: C
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/NeedInput' }
+      responses:
+        '200':
+          description: Terbarui.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Need' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /needs/{id}/close:
+    post:
+      tags: [Dicari]
+      operationId: closeNeed
+      summary: Tutup atau tandai kebutuhan terpenuhi (pemilik)
+      x-task: A2-31
+      x-priority: C
+      parameters:
+        - { $ref: '#/components/parameters/IdPath' }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason:
+                  type: string
+                  enum: [matched, closed]
+                  default: closed
+      responses:
+        '200':
+          description: Status terbarui.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Need' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/InvalidTransition' }
+
+  # ───────────────────────────── ADMIN ─────────────────────────────
+  /admin/stats:
+    get:
+      tags: [Admin]
+      operationId: adminStats
+      summary: Statistik admin
+      description: Hanya role `admin` (selain itu 403).
+      x-task: A2-21
+      x-priority: M
+      responses:
+        '200':
+          description: Statistik.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/AdminStats' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /admin/reports:
+    get:
+      tags: [Admin]
+      operationId: adminListReports
+      summary: Daftar laporan listing
+      x-task: A2-21
+      x-priority: M
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/PerPage' }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/ReportStatus' }
+        - name: q
+          in: query
+          description: Cari judul listing, pelapor, atau ID laporan.
+          schema: { type: string }
+      responses:
+        '200':
+          description: Laporan.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/PagedEnvelope' }
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/AdminReport' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /admin/reports/{id}:
+    patch:
+      tags: [Admin]
+      operationId: adminUpdateReport
+      summary: Tinjau, abaikan, atau tindak laporan
+      description: Status baru `reviewed`, `dismissed`, atau `actioned`. Dengan `deactivate_material=true` (hanya untuk `actioned`) listing otomatis `inactive`.
+      x-task: A2-21
+      x-priority: M
+      parameters:
+        - { $ref: '#/components/parameters/IdPath' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  type: string
+                  enum: [reviewed, dismissed, actioned]
+                note: { type: string, maxLength: 500 }
+                deactivate_material: { type: boolean, default: false }
+      responses:
+        '200':
+          description: Laporan terbarui.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/AdminReport' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/materials:
+    get:
+      tags: [Admin]
+      operationId: adminListMaterials
+      summary: Moderasi listing (semua status)
+      x-task: A2-21
+      x-priority: M
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/PerPage' }
+        - name: status
+          in: query
+          schema: { $ref: '#/components/schemas/MaterialStatus' }
+        - name: q
+          in: query
+          description: Judul, nama pemilik, atau ID listing.
+          schema: { type: string }
+        - name: has_open_reports
+          in: query
+          schema: { type: boolean }
+      responses:
+        '200':
+          description: Listing untuk moderasi.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/PagedEnvelope' }
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/AdminMaterial' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /admin/materials/{id}/status:
+    patch:
+      tags: [Admin]
+      operationId: adminSetMaterialStatus
+      summary: Aktifkan atau nonaktifkan listing (moderasi)
+      description: Hanya `available` atau `inactive`. Pemilik yang listing-nya dinonaktifkan admin tidak dapat mengaktifkannya sendiri.
+      x-task: A2-21
+      x-priority: M
+      parameters:
+        - { $ref: '#/components/parameters/IdPath' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status:
+                  type: string
+                  enum: [available, inactive]
+                reason: { type: string, maxLength: 500 }
+      responses:
+        '200':
+          description: Status terbarui.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/MaterialDetailResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/InvalidTransition' }
+  /admin/users:
+    get:
+      tags: [Admin]
+      operationId: adminListUsers
+      summary: Daftar pengguna
+      x-task: A2-21
+      x-priority: M
+      parameters:
+        - { $ref: '#/components/parameters/Page' }
+        - { $ref: '#/components/parameters/PerPage' }
+        - name: role
+          in: query
+          schema: { $ref: '#/components/schemas/UserRole' }
+        - name: is_active
+          in: query
+          schema: { type: boolean }
+        - name: is_verified
+          in: query
+          schema: { type: boolean }
+        - name: q
+          in: query
+          description: Nama, email, atau ID pengguna.
+          schema: { type: string }
+      responses:
+        '200':
+          description: Pengguna (admin boleh melihat email).
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/PagedEnvelope' }
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/AdminUser' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /admin/users/{id}:
+    patch:
+      tags: [Admin]
+      operationId: adminUpdateUser
+      summary: Ubah status pengguna (aktif/ditangguhkan, terverifikasi)
+      description: Admin tidak dapat menangguhkan dirinya sendiri (409 `CANNOT_MODIFY_SELF`). Pengguna yang ditangguhkan tidak bisa login dan listing-nya disembunyikan.
+      x-task: A2-21
+      x-priority: M
+      parameters:
+        - { $ref: '#/components/parameters/IdPath' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              properties:
+                is_active: { type: boolean }
+                is_verified: { type: boolean }
+      responses:
+        '200':
+          description: Pengguna terbarui.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/SuccessEnvelope' }
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/AdminUser' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409':
+          description: '`CANNOT_MODIFY_SELF`.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+
+  # ───────────────────────────── AI SERVICE ─────────────────────────────
+  /classify:
+    servers:
+      - url: http://localhost:8000
+        description: Layanan AI lokal
+      - url: https://ai.sisahub.example
+        description: Layanan AI (Hugging Face Spaces / Render)
+    post:
+      tags: [AI]
+      operationId: classifyImage
+      summary: Klasifikasi foto material (AI Material Scanner)
+      description: |
+        Mengembalikan top-3 kategori beserta confidence. `uncertain=true` bila confidence teratas < 0.6; UI harus tetap
+        menampilkan koreksi manual. Setiap pemanggilan dicatat di `ai_classifications` dan `classification_id` dikembalikan
+        agar dapat dikaitkan ke listing. Bila model gagal/timeout, 503 `AI_UNAVAILABLE`; frontend menampilkan formulir manual.
+        Fallback (CLIP zero-shot atau kata kunci judul) memakai kontrak response yang sama dengan `model_version` berbeda.
+        Perlu login (bearer) agar log dapat dikaitkan ke pengguna dan dibatasi rate limit.
+      x-task: A2-26
+      x-priority: S
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [image]
+              properties:
+                image:
+                  type: string
+                  format: binary
+                  description: JPG/PNG/WebP, maks 5 MB.
+      responses:
+        '200':
+          description: Hasil klasifikasi.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ClassifyResponse' }
+              example:
+                success: true
+                data:
+                  classification_id: 5f0c2c18-8a6e-4c1f-a3a2-0c7a8b9d1e22
+                  predictions:
+                    - { category: kain, confidence: 0.82 }
+                    - { category: kertas-kardus, confidence: 0.09 }
+                    - { category: plastik, confidence: 0.04 }
+                  uncertain: false
+                  model_version: v1.0
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '413': { $ref: '#/components/responses/FileTooLarge' }
+        '415': { $ref: '#/components/responses/UnsupportedFile' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '503':
+          description: Model tidak tersedia.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+              example: { success: false, error: { code: AI_UNAVAILABLE, message: Layanan AI sedang tidak tersedia. } }
+  /health:
+    servers:
+      - url: http://localhost:8000
+        description: Layanan AI lokal
+      - url: https://ai.sisahub.example
+        description: Layanan AI
+    get:
+      tags: [AI]
+      operationId: aiHealth
+      summary: Cek kesehatan layanan AI
+      x-task: A2-26
+      x-priority: S
+      security: []
+      responses:
+        '200':
+          description: Layanan hidup.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: { type: string, enum: [ok] }
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Access token Supabase Auth.
+
+  parameters:
+    IdPath:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+    Page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 1, default: 1 }
+    PerPage:
+      name: per_page
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 50, default: 12 }
+
+  responses:
+    Unauthorized:
+      description: Belum login atau token tidak valid (`UNAUTHENTICATED`).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    Forbidden:
+      description: Tidak berhak (`FORBIDDEN`), bukan pemilik/admin.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    NotFound:
+      description: Tidak ditemukan atau tidak boleh dilihat (`NOT_FOUND`).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    ValidationError:
+      description: Input tidak valid (`VALIDATION_ERROR`); `details.fields` berisi pesan per field.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+          example:
+            success: false
+            error:
+              code: VALIDATION_ERROR
+              message: Input tidak valid.
+              details:
+                fields: { title: Judul wajib diisi., quantity_total: Jumlah harus lebih dari 0. }
+    RateLimited:
+      description: Terlalu banyak permintaan (`RATE_LIMITED`).
+      headers:
+        Retry-After:
+          schema: { type: integer }
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    FileTooLarge:
+      description: File lebih dari 5 MB (`FILE_TOO_LARGE`).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    UnsupportedFile:
+      description: Tipe file bukan JPG/PNG/WebP, atau isi file tidak cocok dengan tipenya (`UNSUPPORTED_FILE_TYPE`).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+    InvalidTransition:
+      description: Transisi status tidak diizinkan (`INVALID_STATUS_TRANSITION`), atau stok berubah (`STOCK_EXCEEDED`).
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ErrorResponse' }
+          example:
+            success: false
+            error:
+              code: INVALID_STATUS_TRANSITION
+              message: Permintaan berstatus rejected tidak dapat diterima.
+              details: { from: rejected, to: accepted }
+
+  schemas:
+    # ───────── Envelope & error ─────────
+    SuccessEnvelope:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data: {}
+    PageMeta:
+      type: object
+      required: [page, per_page, total, total_pages]
+      properties:
+        page: { type: integer }
+        per_page: { type: integer }
+        total: { type: integer }
+        total_pages: { type: integer }
+    PagedEnvelope:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success: { type: boolean, const: true }
+        data: { type: array, items: {} }
+        meta: { $ref: '#/components/schemas/PageMeta' }
+    ErrorCode:
+      type: string
+      enum:
+        - UNAUTHENTICATED
+        - FORBIDDEN
+        - NOT_FOUND
+        - VALIDATION_ERROR
+        - RATE_LIMITED
+        - FILE_TOO_LARGE
+        - UNSUPPORTED_FILE_TYPE
+        - INVALID_CREDENTIALS
+        - ACCOUNT_SUSPENDED
+        - EMAIL_ALREADY_REGISTERED
+        - CATEGORY_NAME_TAKEN
+        - CATEGORY_IN_USE
+        - SELF_REQUEST
+        - STOCK_EXCEEDED
+        - MATERIAL_NOT_AVAILABLE
+        - DUPLICATE_REQUEST
+        - INVALID_STATUS_TRANSITION
+        - QUANTITY_EXCEEDS_APPROVED
+        - QUANTITY_BELOW_COMMITTED
+        - HAS_ACTIVE_REQUESTS
+        - MODERATED_BY_ADMIN
+        - IMAGE_LIMIT_EXCEEDED
+        - ALREADY_REPORTED
+        - ALREADY_REVIEWED
+        - CANNOT_MODIFY_SELF
+        - AI_UNAVAILABLE
+        - INTERNAL_ERROR
+    ErrorResponse:
+      type: object
+      required: [success, error]
+      properties:
+        success: { type: boolean, const: false }
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { $ref: '#/components/schemas/ErrorCode' }
+            message: { type: string, description: Pesan bahasa Indonesia yang aman ditampilkan ke pengguna. }
+            details: { type: object, additionalProperties: true }
+
+    # ───────── Enum (nilai mengikuti PDF bagian 3.2) ─────────
+    UserRole: { type: string, enum: [user, admin] }
+    AccountType: { type: string, enum: [individu, umkm, komunitas, institusi] }
+    MaterialCondition: { type: string, enum: [baru, baik, cukup] }
+    MaterialUnit: { type: string, enum: [kg, meter, lembar, pcs, karung, batang, roll] }
+    PriceType: { type: string, enum: [gratis, berbayar] }
+    HandoverMethod: { type: string, enum: [ambil_sendiri, antar, kesepakatan] }
+    MaterialStatus: { type: string, enum: [available, reserved, completed, inactive] }
+    RequestStatus: { type: string, enum: [pending, accepted, rejected, cancelled, completed] }
+    ReportStatus: { type: string, enum: [open, reviewed, dismissed, actioned] }
+    ReportReason: { type: string, enum: [prohibited, misleading, spam, inappropriate, fraud] }
+    NotificationType: { type: string, enum: [request, review, match, system] }
+    NeedUrgency: { type: string, enum: [high, normal] }
+    NeedStatus: { type: string, enum: [open, matched, closed] }
+    CategorySlug:
+      type: string
+      description: Slug kategori. Enam kategori awal; admin dapat menambah.
+      examples: [kain, kertas-kardus, kayu, plastik, logam, bahan-kerajinan]
+      pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'
+
+    # ───────── Auth & profil ─────────
+    RegisterRequest:
+      type: object
+      required: [email, password, full_name, phone, accept_terms]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 8, maxLength: 72 }
+        full_name: { type: string, minLength: 2, maxLength: 100 }
+        phone: { type: string, pattern: '^(\+62|62|0)8[0-9]{7,12}$', examples: ['081234567890'] }
+        account_type: { $ref: '#/components/schemas/AccountType' }
+        organization_name: { type: string, maxLength: 100 }
+        accept_terms:
+          type: boolean
+          const: true
+          description: Persetujuan Syarat & Ketentuan dan Kebijakan Privasi.
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string }
+    Session:
+      type: object
+      required: [access_token, refresh_token, expires_at]
+      properties:
+        access_token: { type: string }
+        refresh_token: { type: string }
+        expires_at: { type: string, format: date-time }
+    AuthResponse:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: object
+          required: [user, session]
+          properties:
+            user: { $ref: '#/components/schemas/Profile' }
+            session:
+              oneOf:
+                - { $ref: '#/components/schemas/Session' }
+                - { type: 'null' }
+    Profile:
+      type: object
+      description: Profil lengkap milik sendiri.
+      required: [id, full_name, email, role, account_type, is_verified, is_active, show_contact_after_accept, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        full_name: { type: string }
+        email: { type: string, format: email }
+        phone: { type: [string, 'null'] }
+        role: { $ref: '#/components/schemas/UserRole' }
+        account_type: { $ref: '#/components/schemas/AccountType' }
+        organization_name: { type: [string, 'null'] }
+        bio: { type: [string, 'null'], maxLength: 500 }
+        avatar_url: { type: [string, 'null'], format: uri }
+        city: { type: [string, 'null'] }
+        province: { type: [string, 'null'] }
+        latitude: { type: [number, 'null'], description: Privat; dipakai Smart Matching untuk jarak. }
+        longitude: { type: [number, 'null'] }
+        is_verified: { type: boolean }
+        is_active: { type: boolean }
+        show_contact_after_accept: { type: boolean, description: Bila true, telepon/email dibagikan ke pihak lawan setelah permintaan diterima. }
+        created_at: { type: string, format: date-time }
+    ProfileUpdate:
+      type: object
+      minProperties: 1
+      additionalProperties: false
+      properties:
+        full_name: { type: string, minLength: 2, maxLength: 100 }
+        phone: { type: string, pattern: '^(\+62|62|0)8[0-9]{7,12}$' }
+        account_type: { $ref: '#/components/schemas/AccountType' }
+        organization_name: { type: [string, 'null'], maxLength: 100 }
+        bio: { type: [string, 'null'], maxLength: 500 }
+        city: { type: string, maxLength: 100 }
+        province: { type: string, maxLength: 100 }
+        latitude: { type: [number, 'null'], minimum: -90, maximum: 90 }
+        longitude: { type: [number, 'null'], minimum: -180, maximum: 180 }
+        show_contact_after_accept: { type: boolean }
+    PublicProfile:
+      type: object
+      required: [id, full_name, account_type, is_verified, joined_at, rating, stats]
+      properties:
+        id: { type: string, format: uuid }
+        full_name: { type: string }
+        organization_name: { type: [string, 'null'] }
+        account_type: { $ref: '#/components/schemas/AccountType' }
+        avatar_url: { type: [string, 'null'], format: uri }
+        bio: { type: [string, 'null'] }
+        city: { type: [string, 'null'] }
+        province: { type: [string, 'null'] }
+        is_verified: { type: boolean }
+        joined_at: { type: string, format: date-time }
+        rating:
+          type: object
+          required: [average, count]
+          properties:
+            average: { type: number, minimum: 0, maximum: 5 }
+            count: { type: integer }
+        stats:
+          type: object
+          required: [active_listings, completed_transactions, shared_weight_kg]
+          properties:
+            active_listings: { type: integer }
+            completed_transactions: { type: integer }
+            shared_weight_kg: { type: number }
+    PartySummary:
+      type: object
+      required: [id, full_name, is_verified]
+      properties:
+        id: { type: string, format: uuid }
+        full_name: { type: string }
+        organization_name: { type: [string, 'null'] }
+        avatar_url: { type: [string, 'null'], format: uri }
+        city: { type: [string, 'null'] }
+        is_verified: { type: boolean }
+
+    # ───────── Kategori ─────────
+    Category:
+      type: object
+      required: [id, name, slug, is_active]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, examples: [Kertas & kardus] }
+        slug: { $ref: '#/components/schemas/CategorySlug' }
+        description: { type: [string, 'null'] }
+        is_active: { type: boolean }
+        material_count: { type: integer, description: Jumlah material aktif (dipakai halaman admin). }
+    CategoryRef:
+      type: object
+      required: [id, name, slug]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        slug: { $ref: '#/components/schemas/CategorySlug' }
+    CategoryInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 2, maxLength: 60 }
+        slug: { $ref: '#/components/schemas/CategorySlug' }
+        description: { type: string, maxLength: 300 }
+    CategoryUpdate:
+      type: object
+      minProperties: 1
+      properties:
+        name: { type: string, minLength: 2, maxLength: 60 }
+        slug: { $ref: '#/components/schemas/CategorySlug' }
+        description: { type: [string, 'null'], maxLength: 300 }
+        is_active: { type: boolean }
+
+    # ───────── Material ─────────
+    MaterialImage:
+      type: object
+      required: [id, image_url, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        image_url: { type: string, format: uri }
+        created_at: { type: string, format: date-time }
+    MaterialOwner:
+      type: object
+      required: [id, full_name, is_verified, rating_average, review_count, joined_at]
+      properties:
+        id: { type: string, format: uuid }
+        full_name: { type: string }
+        organization_name: { type: [string, 'null'] }
+        avatar_url: { type: [string, 'null'], format: uri }
+        city: { type: [string, 'null'] }
+        is_verified: { type: boolean }
+        rating_average: { type: number }
+        review_count: { type: integer }
+        joined_at: { type: string, format: date-time }
+    Location:
+      type: object
+      required: [latitude, longitude, is_approximate]
+      properties:
+        latitude: { type: number }
+        longitude: { type: number }
+        is_approximate:
+          type: boolean
+          description: true pada response publik (koordinat dikaburkan sekitar 1 km). false untuk pemilik, admin, atau pencari setelah accepted.
+    MaterialSummary:
+      type: object
+      required: [id, title, category, condition, status, quantity_available, quantity_total, unit, price_type, city, province, owner, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        category: { $ref: '#/components/schemas/CategoryRef' }
+        condition: { $ref: '#/components/schemas/MaterialCondition' }
+        status: { $ref: '#/components/schemas/MaterialStatus' }
+        quantity_available: { type: number }
+        quantity_total: { type: number }
+        unit: { $ref: '#/components/schemas/MaterialUnit' }
+        price_type: { $ref: '#/components/schemas/PriceType' }
+        price: { type: [integer, 'null'], minimum: 0, description: Rupiah; null bila gratis. }
+        city: { type: string }
+        province: { type: string }
+        distance_km: { type: [number, 'null'], description: Terisi bila `lat`/`lng` dikirim. }
+        cover_image_url: { type: [string, 'null'], format: uri }
+        tags: { type: array, items: { type: string }, maxItems: 5 }
+        owner: { $ref: '#/components/schemas/MaterialOwner' }
+        favorite_count: { type: integer }
+        is_favorite: { type: [boolean, 'null'], description: null bila tidak login. }
+        created_at: { type: string, format: date-time }
+    MaterialDetail:
+      allOf:
+        - { $ref: '#/components/schemas/MaterialSummary' }
+        - type: object
+          required: [description, handover_method, images, updated_at]
+          properties:
+            description: { type: string }
+            handover_method: { $ref: '#/components/schemas/HandoverMethod' }
+            location: { $ref: '#/components/schemas/Location' }
+            images: { type: array, items: { $ref: '#/components/schemas/MaterialImage' }, maxItems: 5 }
+            ai_suggested_category: { oneOf: [{ $ref: '#/components/schemas/CategorySlug' }, { type: 'null' }] }
+            ai_confidence: { type: [number, 'null'], minimum: 0, maximum: 1 }
+            updated_at: { type: string, format: date-time }
+    MaterialCreate:
+      type: object
+      required: [title, description, category, condition, quantity_total, unit, price_type, city, province]
+      properties:
+        title: { type: string, minLength: 5, maxLength: 100 }
+        description: { type: string, minLength: 10, maxLength: 1200 }
+        category: { $ref: '#/components/schemas/CategorySlug' }
+        condition: { $ref: '#/components/schemas/MaterialCondition' }
+        quantity_total: { type: number, exclusiveMinimum: 0 }
+        unit: { $ref: '#/components/schemas/MaterialUnit' }
+        price_type: { $ref: '#/components/schemas/PriceType' }
+        price: { type: [integer, 'null'], minimum: 1, description: Wajib bila berbayar; harus kosong bila gratis. }
+        handover_method: { $ref: '#/components/schemas/HandoverMethod' }
+        city: { type: string, maxLength: 100 }
+        province: { type: string, maxLength: 100 }
+        latitude: { type: [number, 'null'], minimum: -90, maximum: 90 }
+        longitude: { type: [number, 'null'], minimum: -180, maximum: 180 }
+        tags: { type: array, items: { type: string, maxLength: 30 }, maxItems: 5 }
+        ai_classification_id:
+          type: [string, 'null']
+          format: uuid
+          description: ID dari `POST /classify` bila kategori dibantu AI Scanner.
+      example:
+        title: Sisa kain katun perca 50 meter
+        description: Perca katun warna campur dari produksi konveksi, bersih dan kering.
+        category: kain
+        condition: baik
+        quantity_total: 50
+        unit: meter
+        price_type: gratis
+        handover_method: kesepakatan
+        city: Surabaya
+        province: Jawa Timur
+        tags: [katun, perca]
+    MaterialUpdate:
+      type: object
+      minProperties: 1
+      properties:
+        title: { type: string, minLength: 5, maxLength: 100 }
+        description: { type: string, minLength: 10, maxLength: 1200 }
+        category: { $ref: '#/components/schemas/CategorySlug' }
+        condition: { $ref: '#/components/schemas/MaterialCondition' }
+        quantity_total: { type: number, exclusiveMinimum: 0 }
+        unit: { $ref: '#/components/schemas/MaterialUnit' }
+        price_type: { $ref: '#/components/schemas/PriceType' }
+        price: { type: [integer, 'null'], minimum: 1 }
+        handover_method: { $ref: '#/components/schemas/HandoverMethod' }
+        city: { type: string }
+        province: { type: string }
+        latitude: { type: [number, 'null'] }
+        longitude: { type: [number, 'null'] }
+        tags: { type: array, items: { type: string, maxLength: 30 }, maxItems: 5 }
+    MaterialListResponse:
+      allOf:
+        - { $ref: '#/components/schemas/PagedEnvelope' }
+        - type: object
+          properties:
+            data:
+              type: array
+              items: { $ref: '#/components/schemas/MaterialSummary' }
+    MaterialDetailResponse:
+      allOf:
+        - { $ref: '#/components/schemas/SuccessEnvelope' }
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/MaterialDetail' }
+    ReportCreate:
+      type: object
+      required: [reason]
+      properties:
+        reason: { $ref: '#/components/schemas/ReportReason' }
+        detail: { type: string, maxLength: 1000 }
+
+    # ───────── Permintaan ─────────
+    RequestCreate:
+      type: object
+      required: [material_id, requested_quantity, message]
+      properties:
+        material_id: { type: string, format: uuid }
+        requested_quantity: { type: number, exclusiveMinimum: 0 }
+        message:
+          type: string
+          minLength: 10
+          maxLength: 1000
+          description: Rencana penggunaan dan pesan untuk pemilik (digabung; form frontend punya dua kolom).
+    RequestMaterialRef:
+      type: object
+      required: [id, title, category, unit, city, status]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        category: { $ref: '#/components/schemas/CategorySlug' }
+        unit: { $ref: '#/components/schemas/MaterialUnit' }
+        city: { type: string }
+        status: { $ref: '#/components/schemas/MaterialStatus' }
+        cover_image_url: { type: [string, 'null'], format: uri }
+    RequestSummary:
+      type: object
+      required: [id, material, direction, requested_quantity, status, requester, owner, message, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        material: { $ref: '#/components/schemas/RequestMaterialRef' }
+        direction: { type: string, enum: [incoming, outgoing], description: Relatif terhadap pemanggil. }
+        requested_quantity: { type: number }
+        status: { $ref: '#/components/schemas/RequestStatus' }
+        message: { type: string }
+        requester: { $ref: '#/components/schemas/PartySummary' }
+        owner: { $ref: '#/components/schemas/PartySummary' }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    RequestStatusLog:
+      type: object
+      required: [to_status, created_at]
+      properties:
+        from_status:
+          oneOf:
+            - { $ref: '#/components/schemas/RequestStatus' }
+            - { type: 'null' }
+        to_status: { $ref: '#/components/schemas/RequestStatus' }
+        actor_id: { type: [string, 'null'], format: uuid }
+        note: { type: [string, 'null'] }
+        created_at: { type: string, format: date-time }
+    ContactInfo:
+      type: object
+      required: [shared]
+      properties:
+        shared: { type: boolean, description: false bila pihak lawan menonaktifkan `show_contact_after_accept`. }
+        phone: { type: [string, 'null'] }
+        email: { type: [string, 'null'], format: email }
+        whatsapp_url: { type: [string, 'null'], format: uri }
+    ReuseRecord:
+      type: object
+      required: [id, confirmed_quantity, unit, estimated_weight_kg, completed_at]
+      properties:
+        id: { type: string, format: uuid }
+        confirmed_quantity: { type: number }
+        unit: { $ref: '#/components/schemas/MaterialUnit' }
+        estimated_weight_kg: { type: number }
+        confirmation_note: { type: [string, 'null'] }
+        completed_at: { type: string, format: date-time }
+    RequestDetail:
+      allOf:
+        - { $ref: '#/components/schemas/RequestSummary' }
+        - type: object
+          required: [timeline, allowed_actions]
+          properties:
+            timeline:
+              type: array
+              items: { $ref: '#/components/schemas/RequestStatusLog' }
+            allowed_actions:
+              type: array
+              description: Aksi yang boleh dilakukan pemanggil saat ini (menggantikan logika tombol di UI).
+              items: { type: string, enum: [accept, reject, cancel, confirm, review] }
+            contact:
+              description: Kontak pihak lawan; null sebelum `accepted`.
+              oneOf:
+                - { $ref: '#/components/schemas/ContactInfo' }
+                - { type: 'null' }
+            pickup_location:
+              description: Koordinat presisi; null sebelum `accepted`.
+              oneOf:
+                - { $ref: '#/components/schemas/Location' }
+                - { type: 'null' }
+            reuse_record:
+              oneOf:
+                - { $ref: '#/components/schemas/ReuseRecord' }
+                - { type: 'null' }
+    RequestDetailResponse:
+      allOf:
+        - { $ref: '#/components/schemas/SuccessEnvelope' }
+        - type: object
+          properties:
+            data: { $ref: '#/components/schemas/RequestDetail' }
+    RequestListResponse:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/RequestSummary' }
+        meta:
+          allOf:
+            - { $ref: '#/components/schemas/PageMeta' }
+            - type: object
+              properties:
+                pending_incoming: { type: integer }
+
+    # ───────── Ulasan ─────────
+    Review:
+      type: object
+      required: [id, request_id, rating, reviewer, reviewee_id, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        request_id: { type: string, format: uuid }
+        material_id: { type: [string, 'null'], format: uuid }
+        reviewer:
+          type: object
+          required: [id, full_name]
+          properties:
+            id: { type: string, format: uuid }
+            full_name: { type: string }
+            account_type: { $ref: '#/components/schemas/AccountType' }
+        reviewee_id: { type: string, format: uuid }
+        rating: { type: integer, minimum: 1, maximum: 5 }
+        comment: { type: [string, 'null'] }
+        created_at: { type: string, format: date-time }
+    ReviewSummary:
+      type: object
+      required: [average, total, distribution]
+      properties:
+        average: { type: number }
+        total: { type: integer }
+        distribution:
+          type: array
+          items:
+            type: object
+            required: [stars, count]
+            properties:
+              stars: { type: integer, minimum: 1, maximum: 5 }
+              count: { type: integer }
+    ReviewListResponse:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/Review' }
+        meta:
+          allOf:
+            - { $ref: '#/components/schemas/PageMeta' }
+            - type: object
+              properties:
+                summary: { $ref: '#/components/schemas/ReviewSummary' }
+
+    # ───────── Notifikasi ─────────
+    Notification:
+      type: object
+      required: [id, type, title, is_read, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        type: { $ref: '#/components/schemas/NotificationType' }
+        title: { type: string }
+        body: { type: [string, 'null'] }
+        link: { type: [string, 'null'], description: 'Path relatif frontend, mis. `/permintaan/{id}`.' }
+        is_read: { type: boolean }
+        created_at: { type: string, format: date-time }
+    NotificationListResponse:
+      type: object
+      required: [success, data, meta]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: array
+          items: { $ref: '#/components/schemas/Notification' }
+        meta:
+          allOf:
+            - { $ref: '#/components/schemas/PageMeta' }
+            - type: object
+              required: [unread_count]
+              properties:
+                unread_count: { type: integer }
+
+    # ───────── Dashboard & dampak ─────────
+    DashboardSummary:
+      type: object
+      required: [listings, requests, favorites_count, unread_notifications, shared_weight_kg, completed_transactions]
+      properties:
+        listings:
+          type: object
+          properties:
+            active: { type: integer, description: Berstatus available atau reserved. }
+            total: { type: integer }
+        requests:
+          type: object
+          properties:
+            incoming_total: { type: integer }
+            incoming_pending: { type: integer }
+            outgoing_total: { type: integer }
+            outgoing_active: { type: integer, description: pending atau accepted. }
+        favorites_count: { type: integer }
+        unread_notifications: { type: integer }
+        shared_weight_kg: { type: number, description: Berat estimasi dari reuse_records di mana saya pemilik. }
+        completed_transactions: { type: integer }
+    ImpactSummary:
+      type: object
+      description: Seluruh angka hanya dari `reuse_records` terkonfirmasi.
+      required: [completed_transactions, materials_reused, totals_by_unit, estimated_weight_kg, monthly, as_of]
+      properties:
+        completed_transactions: { type: integer }
+        materials_reused: { type: integer, description: Jumlah listing berbeda yang kembali dipakai. }
+        totals_by_unit:
+          type: array
+          items:
+            type: object
+            required: [unit, total]
+            properties:
+              unit: { $ref: '#/components/schemas/MaterialUnit' }
+              total: { type: number }
+        estimated_weight_kg: { type: number }
+        estimated_co2e_kg: { type: [number, 'null'], description: 'berat × faktor emisi di tabel asumsi; null bila faktor belum ditetapkan.' }
+        active_users: { type: integer, description: Pengguna yang menyelesaikan minimal satu transaksi. }
+        active_cities: { type: integer }
+        monthly:
+          type: array
+          items:
+            type: object
+            required: [month, transactions, estimated_weight_kg]
+            properties:
+              month: { type: string, pattern: '^\d{4}-\d{2}$', examples: ['2026-11'] }
+              transactions: { type: integer }
+              estimated_weight_kg: { type: number }
+              estimated_co2e_kg: { type: [number, 'null'] }
+        as_of: { type: string, format: date-time }
+    ImpactAssumptions:
+      type: object
+      required: [weight_factors, notes, updated_at]
+      properties:
+        weight_factors:
+          type: array
+          items:
+            type: object
+            required: [category, unit, kg_per_unit]
+            properties:
+              category: { $ref: '#/components/schemas/CategorySlug' }
+              unit: { $ref: '#/components/schemas/MaterialUnit' }
+              kg_per_unit: { type: number }
+        co2e_kg_per_kg: { type: [number, 'null'] }
+        notes: { type: array, items: { type: string } }
+        updated_at: { type: string, format: date-time }
+
+    # ───────── Smart Matching ─────────
+    ScoreBreakdown:
+      type: object
+      required: [category, distance, quantity, keyword, condition_recency]
+      properties:
+        category: { type: integer, minimum: 0, maximum: 40 }
+        distance: { type: integer, minimum: 0, maximum: 25 }
+        quantity: { type: integer, minimum: 0, maximum: 20 }
+        keyword: { type: integer, minimum: 0, maximum: 10 }
+        condition_recency: { type: integer, minimum: 0, maximum: 5 }
+    Recommendation:
+      type: object
+      required: [material, score, breakdown, reasons]
+      properties:
+        material: { $ref: '#/components/schemas/MaterialSummary' }
+        score: { type: integer, minimum: 0, maximum: 100 }
+        breakdown: { $ref: '#/components/schemas/ScoreBreakdown' }
+        reasons:
+          type: array
+          items: { type: string }
+          examples: [['Kategori sesuai kebutuhan Anda', 'Berjarak 3,2 km']]
+    PotentialSeeker:
+      type: object
+      required: [user, score, breakdown, reasons]
+      properties:
+        user: { $ref: '#/components/schemas/PartySummary' }
+        need:
+          oneOf:
+            - { $ref: '#/components/schemas/Need' }
+            - { type: 'null' }
+        distance_km: { type: [number, 'null'] }
+        score: { type: integer, minimum: 0, maximum: 100 }
+        breakdown: { $ref: '#/components/schemas/ScoreBreakdown' }
+        reasons: { type: array, items: { type: string } }
+
+    # ───────── Dicari ─────────
+    NeedInput:
+      type: object
+      required: [title, description, category, quantity, unit, city]
+      properties:
+        title: { type: string, minLength: 5, maxLength: 100 }
+        description: { type: string, maxLength: 1200 }
+        category: { $ref: '#/components/schemas/CategorySlug' }
+        quantity: { type: number, exclusiveMinimum: 0 }
+        unit: { $ref: '#/components/schemas/MaterialUnit' }
+        city: { type: string }
+        deadline: { type: [string, 'null'], format: date }
+        urgency: { $ref: '#/components/schemas/NeedUrgency' }
+    Need:
+      type: object
+      required: [id, title, description, category, quantity, unit, city, urgency, status, requester, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        description: { type: string }
+        category: { $ref: '#/components/schemas/CategoryRef' }
+        quantity: { type: number }
+        unit: { $ref: '#/components/schemas/MaterialUnit' }
+        city: { type: string }
+        deadline: { type: [string, 'null'], format: date }
+        urgency: { $ref: '#/components/schemas/NeedUrgency' }
+        status: { $ref: '#/components/schemas/NeedStatus' }
+        matches_count: { type: integer, description: Jumlah listing `available` yang cocok (Smart Matching). }
+        requester: { $ref: '#/components/schemas/PartySummary' }
+        created_at: { type: string, format: date-time }
+
+    # ───────── Admin ─────────
+    AdminStats:
+      type: object
+      required: [total_listings, listings_with_open_reports, open_reports, new_users_7d, active_users, completed_requests, monthly_listings]
+      properties:
+        total_listings: { type: integer }
+        listings_with_open_reports: { type: integer }
+        open_reports: { type: integer }
+        new_users_7d: { type: integer }
+        active_users: { type: integer }
+        completed_requests: { type: integer }
+        monthly_listings:
+          type: array
+          items:
+            type: object
+            required: [month, count]
+            properties:
+              month: { type: string, pattern: '^\d{4}-\d{2}$' }
+              count: { type: integer }
+    AdminReport:
+      type: object
+      required: [id, material, reporter, reason, status, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        material:
+          type: object
+          required: [id, title, status]
+          properties:
+            id: { type: string, format: uuid }
+            title: { type: string }
+            status: { $ref: '#/components/schemas/MaterialStatus' }
+        reporter:
+          type: object
+          required: [id, full_name]
+          properties:
+            id: { type: string, format: uuid }
+            full_name: { type: string }
+        reason: { $ref: '#/components/schemas/ReportReason' }
+        detail: { type: [string, 'null'] }
+        status: { $ref: '#/components/schemas/ReportStatus' }
+        note: { type: [string, 'null'] }
+        created_at: { type: string, format: date-time }
+    AdminMaterial:
+      type: object
+      required: [id, title, owner, category, status, open_reports_count, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        title: { type: string }
+        owner:
+          type: object
+          required: [id, full_name]
+          properties:
+            id: { type: string, format: uuid }
+            full_name: { type: string }
+        category: { $ref: '#/components/schemas/CategorySlug' }
+        status: { $ref: '#/components/schemas/MaterialStatus' }
+        open_reports_count: { type: integer }
+        created_at: { type: string, format: date-time }
+    AdminUser:
+      type: object
+      required: [id, full_name, email, role, account_type, is_active, is_verified, listings_count, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        full_name: { type: string }
+        email: { type: string, format: email }
+        role: { $ref: '#/components/schemas/UserRole' }
+        account_type: { $ref: '#/components/schemas/AccountType' }
+        is_active: { type: boolean }
+        is_verified: { type: boolean }
+        listings_count: { type: integer }
+        created_at: { type: string, format: date-time }
+
+    # ───────── Layanan AI ─────────
+    ClassifyResponse:
+      type: object
+      required: [success, data]
+      properties:
+        success: { type: boolean, const: true }
+        data:
+          type: object
+          required: [classification_id, predictions, uncertain, model_version]
+          properties:
+            classification_id: { type: string, format: uuid, description: ID baris `ai_classifications`. }
+            predictions:
+              type: array
+              minItems: 1
+              maxItems: 3
+              description: Urut dari confidence tertinggi.
+              items:
+                type: object
+                required: [category, confidence]
+                properties:
+                  category: { $ref: '#/components/schemas/CategorySlug' }
+                  confidence: { type: number, minimum: 0, maximum: 1 }
+            uncertain: { type: boolean, description: true jika confidence teratas < 0.6. }
+            model_version: { type: string, examples: [v1.0] }

@@ -47,7 +47,7 @@ export function Drawer({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className={cn("absolute inset-y-0 flex w-full max-w-sm flex-col bg-background p-5 shadow-card", side === "right" ? "right-0" : "left-0")}
+        className={cn("absolute inset-y-0 flex w-full max-w-sm flex-col bg-canvas p-5", side === "right" ? "right-0 border-l border-line" : "left-0 border-r border-line")}
       >
         <header className="mb-5 flex items-center justify-between">
           <h2 id={titleId} className="text-lg font-bold">

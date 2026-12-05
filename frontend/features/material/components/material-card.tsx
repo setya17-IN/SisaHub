@@ -32,11 +32,11 @@ export function MaterialCard({
   };
 
   return (
-    <Card className={cn("group relative overflow-hidden p-0 transition-all hover:-translate-y-0.5 hover:border-primary-300 hover:shadow-md", className)}>
+    <Card variant="interactive" className={cn("group relative overflow-hidden p-0", className)}>
       <Link
         href={href}
         aria-label={`Lihat ${material.title}`}
-        className="absolute inset-0 z-10 rounded-card focus-visible:outline-2 focus-visible:outline-focus-ring"
+        className="absolute inset-0 z-10 rounded-md focus-visible:outline focus-visible:outline-[3px] focus-visible:outline-focus focus-visible:outline-offset-[3px]"
       />
       <div className="relative">
         <MaterialImage category={material.category} title={material.title} imageUrl={material.imageUrl} />
@@ -46,7 +46,7 @@ export function MaterialCard({
         <IconButton
           label={favorite ? "Hapus dari favorit" : "Simpan ke favorit"}
           aria-pressed={favorite}
-          className="absolute right-3 top-3 z-20 bg-background shadow-card hover:text-danger"
+          className="absolute right-3 top-3 z-20 border border-line bg-canvas hover:text-danger"
           onClick={toggleFavorite}
         >
           <Heart className={cn("size-5", favorite && "fill-danger text-danger")} aria-hidden="true" />

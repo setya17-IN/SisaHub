@@ -16,10 +16,10 @@ export function StatCard({
   tone?: "primary" | "accent" | "info" | "success";
 }) {
   const tones = {
-    primary: "bg-primary-50 text-primary",
-    accent: "bg-accent-50 text-accent-700",
-    info: "bg-info-soft text-info",
-    success: "bg-success-soft text-success",
+    primary: "bg-surface text-ink",
+    accent: "bg-accent text-ink",
+    info: "bg-accent-blue text-ink",
+    success: "bg-success text-ink",
   };
   return (
     <Card className="p-5">
@@ -29,7 +29,7 @@ export function StatCard({
           <p className="mt-2 text-2xl font-bold tabular-nums text-text">{value}</p>
           {detail && <p className="mt-1 text-xs text-text-muted">{detail}</p>}
         </div>
-        {icon && <span className={cn("inline-flex size-10 shrink-0 items-center justify-center rounded-control", tones[tone])}>{icon}</span>}
+        {icon && <span className={cn("inline-flex size-10 shrink-0 items-center justify-center rounded-sm", tones[tone])}>{icon}</span>}
       </div>
     </Card>
   );

@@ -40,8 +40,8 @@ export function Footer() {
       <Container className="py-10">
         <div className="grid gap-8 lg:grid-cols-[1.4fr_1fr_1fr_1fr]">
           <div>
-            <Link className="inline-flex items-center gap-2 text-lg font-bold text-primary" href={ROUTES.home}>
-              <span className="inline-flex size-9 items-center justify-center rounded-control bg-primary-50">
+            <Link className="inline-flex items-center gap-2 font-heading text-lg font-bold text-ink" href={ROUTES.home}>
+              <span className="inline-flex size-9 items-center justify-center rounded-sm bg-canvas">
                 <Recycle className="size-5" aria-hidden="true" />
               </span>
               SisaHub
@@ -50,8 +50,8 @@ export function Footer() {
               Platform penghubung material sisa layak pakai dengan pengrajin, komunitas, dan usaha kecil. Dari sisa menjadi bernilai.
             </p>
             <div className="mt-4 space-y-2 text-sm text-text-muted">
-              <p className="flex items-center gap-2"><Mail className="size-4 text-primary" aria-hidden="true" />halo@sisahub.id</p>
-              <p className="flex items-center gap-2"><MapPin className="size-4 text-primary" aria-hidden="true" />Surabaya, Indonesia</p>
+              <p className="flex items-center gap-2"><Mail className="size-4 text-ink" aria-hidden="true" />halo@sisahub.id</p>
+              <p className="flex items-center gap-2"><MapPin className="size-4 text-ink" aria-hidden="true" />Surabaya, Indonesia</p>
             </div>
           </div>
 
@@ -61,7 +61,7 @@ export function Footer() {
               <ul className="mt-3 space-y-1">
                 {group.links.map((link) => (
                   <li key={`${group.title}-${link.href}-${link.label}`}>
-                    <Link className="inline-flex min-h-9 items-center text-sm text-text-muted hover:text-primary" href={link.href}>
+                    <Link className="inline-flex min-h-9 items-center text-sm text-text-muted hover:text-text" href={link.href}>
                       {link.label}
                     </Link>
                   </li>
@@ -74,9 +74,9 @@ export function Footer() {
         <div className="mt-8 flex flex-col gap-3 border-t border-border pt-6 text-sm text-text-muted sm:flex-row sm:items-center sm:justify-between">
           <p>© 2026 SisaHub. Dibangun untuk ekonomi sirkular.</p>
           <div className="flex flex-wrap gap-4">
-            <Link href={ROUTES.privacy} className="hover:text-primary">Privasi</Link>
-            <Link href={ROUTES.terms} className="hover:text-primary">Syarat</Link>
-            <Link href={ROUTES.impact} className="hover:text-primary">Dampak</Link>
+            <Link href={ROUTES.privacy} className="hover:text-text">Privasi</Link>
+            <Link href={ROUTES.terms} className="hover:text-text">Syarat</Link>
+            <Link href={ROUTES.impact} className="hover:text-text">Dampak</Link>
           </div>
         </div>
       </Container>

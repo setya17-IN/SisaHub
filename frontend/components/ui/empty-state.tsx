@@ -11,8 +11,8 @@ export function EmptyState({
   action?: ReactNode;
 }) {
   return (
-    <div className="flex min-h-56 flex-col items-center justify-center rounded-card border border-dashed border-neutral-300 bg-surface px-6 py-10 text-center">
-      <span className="mb-3 inline-flex size-12 items-center justify-center rounded-full bg-primary-50 text-primary">
+    <div className="flex min-h-56 flex-col items-center justify-center rounded-md border border-dashed border-line bg-surface px-6 py-10 text-center">
+      <span className="mb-3 inline-flex size-12 items-center justify-center rounded-full bg-canvas text-ink">
         <CircleDashed className="size-6" aria-hidden="true" />
       </span>
       <h2 className="font-semibold text-text">{title}</h2>

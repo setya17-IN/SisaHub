@@ -12,10 +12,6 @@ export default function LoginPage() {
         <p className="mt-2 text-sm leading-6 text-text-muted">Kelola material, permintaan, dan dampak Anda dalam satu tempat.</p>
       </div>
       <LoginForm />
-      <div className="rounded-card border border-border bg-surface p-3 text-xs leading-5 text-text-muted">
-        <p className="font-semibold text-text">Mode pratinjau</p>
-        <p className="mt-1">Gunakan tombol &quot;Lihat sebagai&quot; di kiri bawah untuk mencoba tampilan pemilik, pencari, dan admin.</p>
-      </div>
     </div>
   );
 }

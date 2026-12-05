@@ -23,13 +23,15 @@ export function Navbar() {
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
   const loggedIn = role !== "guest";
-  const linkButton = "inline-flex min-h-11 items-center justify-center rounded-control px-4 text-sm font-medium";
+  const linkButton = "inline-flex min-h-11 items-center justify-center rounded-sm px-4 text-sm font-medium";
+  const primaryCta = "inline-flex min-h-11 items-center justify-center rounded-md border-2 border-ink bg-accent px-4 text-sm font-semibold text-ink shadow-hard transition-[transform,box-shadow] duration-100 hover:-translate-x-0.5 hover:-translate-y-0.5 hover:shadow-hard-lg active:translate-x-1 active:translate-y-1 active:shadow-none focus-visible:outline focus-visible:outline-[3px] focus-visible:outline-focus focus-visible:outline-offset-[3px]";
+  const activeLink = "font-semibold text-text underline decoration-ink decoration-2 underline-offset-8";
 
   return (
-    <nav aria-label="Navigasi utama" className="sticky top-0 z-40 border-b border-border bg-background/95 backdrop-blur">
+    <nav aria-label="Navigasi utama" className="sticky top-0 z-40 border-b border-line bg-canvas">
       <Container className="flex min-h-16 items-center justify-between gap-4">
-        <Link href={ROUTES.home} className="inline-flex shrink-0 items-center gap-2 text-lg font-bold text-primary">
-          <span className="inline-flex size-9 items-center justify-center rounded-control bg-primary-50">
+        <Link href={ROUTES.home} className="inline-flex shrink-0 items-center gap-2 font-heading text-lg font-bold text-ink">
+          <span className="inline-flex size-9 items-center justify-center rounded-sm bg-surface">
             <Recycle className="size-5" aria-hidden="true" />
           </span>
           SisaHub
@@ -39,7 +41,7 @@ export function Navbar() {
           {mainLinks.map((link) => (
             <Link
               key={link.href}
-              className={cn("inline-flex min-h-11 items-center rounded-control px-3 text-sm font-medium", pathname === link.href ? "bg-primary-50 text-primary" : "text-text-muted hover:bg-surface hover:text-primary")}
+              className={cn("inline-flex min-h-11 items-center rounded-sm px-3 text-sm font-medium", pathname === link.href ? activeLink : "text-text-muted hover:text-text")}
               href={link.href}
             >
               {link.label}
@@ -48,24 +50,24 @@ export function Navbar() {
         </div>
 
         <div className="hidden items-center gap-1 lg:flex">
-          <Link href={ROUTES.explore} aria-label="Cari material" className="inline-flex size-11 items-center justify-center rounded-control text-text-muted hover:bg-surface-muted hover:text-text">
+          <Link href={ROUTES.explore} aria-label="Cari material" className="inline-flex size-11 items-center justify-center rounded-sm text-text-muted hover:bg-surface hover:text-text">
             <Search className="size-5" aria-hidden="true" />
           </Link>
           {loggedIn ? (
             <>
-              <Link href={ROUTES.dashboard} className={cn("inline-flex min-h-11 items-center rounded-control px-3 text-sm font-medium", pathname.startsWith("/dashboard") ? "text-primary" : "text-text-muted hover:text-primary")}>
+              <Link href={ROUTES.dashboard} className={cn("inline-flex min-h-11 items-center rounded-sm px-3 text-sm font-medium", pathname.startsWith("/dashboard") ? activeLink : "text-text-muted hover:text-text")}>
                 Dashboard
               </Link>
-              <Link className={`${linkButton} bg-primary text-white hover:bg-primary-hover`} href={ROUTES.newMaterial}>
+              <Link className={primaryCta} href={ROUTES.newMaterial}>
                 <Plus className="mr-1 size-4" aria-hidden="true" />
                 Bagikan material
               </Link>
-              <Link href={ROUTES.notifications} aria-label="Notifikasi, 2 belum dibaca" className="relative inline-flex size-11 items-center justify-center rounded-control text-text-muted hover:bg-surface-muted">
+              <Link href={ROUTES.notifications} aria-label="Notifikasi, 2 belum dibaca" className="relative inline-flex size-11 items-center justify-center rounded-sm text-text-muted hover:bg-surface">
                 <Bell className="size-5" aria-hidden="true" />
-                <span className="absolute right-2 top-2 size-2 rounded-full bg-danger ring-2 ring-background" />
+                <span className="absolute right-2 top-2 size-2 rounded-full bg-danger ring-2 ring-canvas" />
               </Link>
               {role === "admin" && (
-                <Link href={ROUTES.admin} className="min-h-11 inline-flex items-center rounded-control px-2 text-sm font-medium text-text-muted hover:text-primary">
+                <Link href={ROUTES.admin} className="min-h-11 inline-flex items-center rounded-sm px-2 text-sm font-medium text-text-muted hover:text-text">
                   Admin
                 </Link>
               )}
@@ -79,10 +81,10 @@ export function Navbar() {
             </>
           ) : (
             <>
-              <Link className={`${linkButton} text-text hover:bg-surface-muted`} href={ROUTES.login}>
+              <Link className={`${linkButton} text-text hover:bg-surface`} href={ROUTES.login}>
                 Masuk
               </Link>
-              <Link className={`${linkButton} bg-primary text-white hover:bg-primary-hover`} href={ROUTES.register}>
+              <Link className={primaryCta} href={ROUTES.register}>
                 Daftar gratis
               </Link>
             </>
@@ -95,30 +97,30 @@ export function Navbar() {
       </Container>
 
       {mobileOpen && (
-        <div className="border-t border-border bg-background lg:hidden">
+        <div className="border-t border-line bg-canvas lg:hidden">
           <Container className="flex flex-col py-3">
             {mainLinks.map((link) => (
-              <Link key={link.href} onClick={() => setMobileOpen(false)} className="min-h-11 inline-flex items-center rounded-control px-2 text-sm font-medium text-text-muted hover:bg-surface" href={link.href}>
+              <Link key={link.href} onClick={() => setMobileOpen(false)} className={cn("min-h-11 inline-flex items-center rounded-sm px-2 text-sm font-medium hover:bg-surface", pathname === link.href ? activeLink : "text-text-muted")} href={link.href}>
                 {link.label}
               </Link>
             ))}
             {loggedIn ? (
               <>
-                <Link onClick={() => setMobileOpen(false)} className="min-h-11 inline-flex items-center rounded-control px-2 text-sm font-medium text-text-muted hover:bg-surface" href={ROUTES.dashboard}>Dashboard</Link>
-                <Link onClick={() => setMobileOpen(false)} className="min-h-11 inline-flex items-center rounded-control px-2 text-sm font-medium text-text-muted hover:bg-surface" href={ROUTES.notifications}>
-                  Notifikasi <span className="ml-2 rounded-full bg-danger-soft px-2 text-xs text-danger">2</span>
+                <Link onClick={() => setMobileOpen(false)} className="min-h-11 inline-flex items-center rounded-sm px-2 text-sm font-medium text-text-muted hover:bg-surface" href={ROUTES.dashboard}>Dashboard</Link>
+                <Link onClick={() => setMobileOpen(false)} className="min-h-11 inline-flex items-center rounded-sm px-2 text-sm font-medium text-text-muted hover:bg-surface" href={ROUTES.notifications}>
+                  Notifikasi <span className="ml-2 rounded-sm bg-danger px-2 text-xs font-medium text-ink">2</span>
                 </Link>
                 {role === "admin" && (
-                  <Link onClick={() => setMobileOpen(false)} className="min-h-11 inline-flex items-center rounded-control px-2 text-sm font-medium text-text-muted hover:bg-surface" href={ROUTES.admin}>Admin</Link>
+                  <Link onClick={() => setMobileOpen(false)} className="min-h-11 inline-flex items-center rounded-sm px-2 text-sm font-medium text-text-muted hover:bg-surface" href={ROUTES.admin}>Admin</Link>
                 )}
-                <Link onClick={() => setMobileOpen(false)} className={`${linkButton} my-2 w-full bg-primary text-white hover:bg-primary-hover`} href={ROUTES.newMaterial}>Bagikan material</Link>
-                <Link onClick={() => setMobileOpen(false)} className="min-h-11 inline-flex items-center rounded-control px-2 text-sm text-text-muted hover:bg-surface" href={ROUTES.settings}>Pengaturan</Link>
-                <Link onClick={() => setMobileOpen(false)} className="min-h-11 inline-flex items-center rounded-control px-2 text-sm text-text-muted hover:bg-surface" href={ROUTES.login}>Keluar (pratinjau)</Link>
+                <Link onClick={() => setMobileOpen(false)} className={`${primaryCta} my-2 w-full`} href={ROUTES.newMaterial}>Bagikan material</Link>
+                <Link onClick={() => setMobileOpen(false)} className="min-h-11 inline-flex items-center rounded-sm px-2 text-sm text-text-muted hover:bg-surface" href={ROUTES.settings}>Pengaturan</Link>
+                <Link onClick={() => setMobileOpen(false)} className="min-h-11 inline-flex items-center rounded-sm px-2 text-sm text-text-muted hover:bg-surface" href={ROUTES.login}>Keluar (pratinjau)</Link>
               </>
             ) : (
-              <div className="flex gap-2 py-2">
-                <Link onClick={() => setMobileOpen(false)} className={`${linkButton} flex-1 border border-border text-text hover:bg-surface-muted`} href={ROUTES.login}>Masuk</Link>
-                <Link onClick={() => setMobileOpen(false)} className={`${linkButton} flex-1 bg-primary text-white hover:bg-primary-hover`} href={ROUTES.register}>Daftar</Link>
+              <div className="flex gap-4 py-2">
+                <Link onClick={() => setMobileOpen(false)} className={`${linkButton} flex-1 border border-line text-text hover:bg-surface`} href={ROUTES.login}>Masuk</Link>
+                <Link onClick={() => setMobileOpen(false)} className={`${primaryCta} flex-1`} href={ROUTES.register}>Daftar</Link>
               </div>
             )}
           </Container>

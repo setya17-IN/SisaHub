@@ -2,18 +2,56 @@
 @source inline("bg-primary-{50,100,200,300,400,500,600,700,800,900} bg-accent-{50,100,200,500,600,700} bg-neutral-{50,100,200,300,400,500,600,700,800,900} text-{text,white}");
 
 @theme {
-  --color-primary-50: #EFF6FF; --color-primary-100: #DBEAFE; --color-primary-200: #BFDBFE; --color-primary-300: #93C5FD; --color-primary-400: #60A5FA; --color-primary-500: #3B82F6; --color-primary-600: #2563EB; --color-primary-700: #1D4ED8; --color-primary-800: #1E40AF; --color-primary-900: #1E3A8A;
-  --color-accent-50: #FFFBEB; --color-accent-100: #FEF3C7; --color-accent-200: #FDE68A; --color-accent-500: #F59E0B; --color-accent-600: #D97706; --color-accent-700: #B45309;
-  --color-neutral-50: #F8FAFC; --color-neutral-100: #F1F5F9; --color-neutral-200: #E2E8F0; --color-neutral-300: #CBD5E1; --color-neutral-400: #94A3B8; --color-neutral-500: #64748B; --color-neutral-600: #475569; --color-neutral-700: #334155; --color-neutral-800: #1E293B; --color-neutral-900: #0F172A;
-  --color-danger: #DC2626; --color-danger-soft: #FEE2E2; --color-info: #0369A1; --color-info-soft: #E0F2FE; --color-success: #15803D; --color-success-soft: #DCFCE7;
-  --color-background: #FFFFFF; --color-surface: #F8FAFC; --color-surface-muted: #F1F5F9; --color-border: #E2E8F0; --color-text: #0F172A; --color-text-muted: #475569; --color-primary: #1D4ED8; --color-primary-hover: #1E40AF; --color-primary-soft: #EFF6FF; --color-focus-ring: #2563EB;
-  --radius-control: 0.5rem; --radius-card: 0.75rem; --shadow-card: 0 1px 2px 0 rgb(15 23 42 / 0.08);
+  /* === Token DESIGN.md (sumber kebenaran) === */
+  --color-canvas: #FFFFFF;
+  --color-surface: #F6F6F4;
+  --color-line: #E4E4E0;
+  --color-text: #1A1A1A;
+  --color-text-muted: #6B6B66;
+  --color-ink: #000000;
+  --color-accent: #FFD84D;
+  --color-accent-blue: #8FA8FF;
+  --color-accent-pink: #FF9EBB;
+  --color-success: #5FD38D;
+  --color-danger: #FF6B6B;
+  --color-warning: #FFB84D;
+  --color-focus: #2F4BFF;
+
+  /* === Alias nama lama -> palet baru (agar halaman lama ikut berubah) === */
+  /* primary kini ink/hitam; aksen utama kuning ada di token accent & tombol */
+  --color-primary: #000000;
+  --color-primary-hover: #262626;
+  --color-primary-soft: #F6F6F4;
+  --color-primary-50: #F6F6F4; --color-primary-100: #EDEDEA; --color-primary-200: #E4E4E0; --color-primary-300: #CFCFC9; --color-primary-400: #9C9C95; --color-primary-500: #6B6B66; --color-primary-600: #4A4A45; --color-primary-700: #333330; --color-primary-800: #1A1A1A; --color-primary-900: #000000;
+  /* skala accent: kuning menggantikan amber lama */
+  --color-accent-50: #FFF9DB; --color-accent-100: #FFF3BF; --color-accent-200: #FFEC99; --color-accent-500: #FFD84D; --color-accent-600: #E0B400; --color-accent-700: #7A5C00;
+  /* neutral: abu hangat selaras line/text-muted */
+  --color-neutral-50: #F6F6F4; --color-neutral-100: #EDEDEA; --color-neutral-200: #E4E4E0; --color-neutral-300: #CFCFC9; --color-neutral-400: #9C9C95; --color-neutral-500: #6B6B66; --color-neutral-600: #55554F; --color-neutral-700: #3D3D38; --color-neutral-800: #232320; --color-neutral-900: #1A1A1A;
+  --color-danger-soft: #FFE0E0; --color-success-soft: #DFF7E8; --color-warning-soft: #FFEDCC;
+  --color-info: #2F4BFF; --color-info-soft: #E3E9FF;
+  --color-background: #FFFFFF; --color-surface-muted: #F6F6F4; --color-border: #E4E4E0;
+  --color-focus-ring: #2F4BFF;
+
+  /* === Tipografi === */
+  --font-sans: var(--font-inter), "Inter", system-ui, sans-serif;
+  --font-heading: var(--font-space-grotesk), "Space Grotesk", system-ui, sans-serif;
+
+  /* === Radius (DESIGN.md 2.4) === */
+  --radius-sm: 6px; --radius-md: 8px; --radius-lg: 12px;
+  --radius-control: 6px; --radius-card: 8px;
+
+  /* === Bayangan keras Neubrutalism, tanpa blur (DESIGN.md 2.5) === */
+  --shadow-hard-sm: 3px 3px 0 0 #000000;
+  --shadow-hard: 4px 4px 0 0 #000000;
+  --shadow-hard-lg: 6px 6px 0 0 #000000;
+  --shadow-card: 4px 4px 0 0 #000000;
 }
 
-* { border-color: var(--color-border); }
+* { border-color: var(--color-line); }
 html { min-width: 320px; scroll-behavior: smooth; }
-body { margin: 0; background: var(--color-background); color: var(--color-text); font-family: var(--font-inter), Arial, sans-serif; -webkit-font-smoothing: antialiased; }
+body { margin: 0; background: var(--color-canvas); color: var(--color-text); font-family: var(--font-inter), "Inter", system-ui, sans-serif; font-size: 16px; line-height: 1.6; -webkit-font-smoothing: antialiased; }
+h1, h2, h3, h4 { font-family: var(--font-heading); }
 button, input, select, textarea { font: inherit; }
-::selection { background: var(--color-primary-200); color: var(--color-primary-900); }
-:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; }
+::selection { background: var(--color-accent); color: var(--color-ink); }
+:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; transition-duration: 0.01ms !important; } }
